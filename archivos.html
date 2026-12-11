@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Subir archivos</title>
+<style>
+  :root{
+    --bg:#ece5d7; --panel:#fbf7ee; --ink:#241f18; --muted:#796f5e;
+    --line:#d9cdb8; --accent:#a23b1e; --accent-ink:#fbf7ee;
+    --danger:#9e2b2b; --ok:#3f6b3f; --radius:6px;
+    --accent-weak:#f2e3d6; --ring:rgba(162,59,30,.28); --hover:rgba(36,31,24,.06);
+    --qerr:#c98b8b;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg:#15130d; --panel:#201d15; --ink:#ebe4d4; --muted:#9a9080;
+      --line:#342f22; --accent:#db6a3c; --accent-ink:#15130d;
+      --danger:#d4756b; --ok:#86b07b;
+      --accent-weak:#2c2419; --ring:rgba(219,106,60,.32); --hover:rgba(235,228,212,.07);
+      --qerr:#6e4b45;
+    }
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0; height:100%}
+  body{
+    background:var(--bg); color:var(--ink);
+    font:15px/1.55 "Segoe UI",system-ui,Roboto,Helvetica,Arial,sans-serif;
+    min-height:100%;
+  }
+  main{max-width:560px; margin:0 auto; padding:14vh 24px 40px}
+
+  .drop{
+    border:1.5px dashed var(--line); border-radius:var(--radius);
+    background:var(--panel); padding:64px 24px; text-align:center; cursor:pointer;
+    transition:border-color .15s, background .15s; outline:none;
+  }
+  .drop:hover{border-color:var(--accent); border-style:solid}
+  .drop:focus-visible{border-color:var(--accent); box-shadow:0 0 0 3px var(--ring)}
+  .drop.drag{border-color:var(--accent); border-style:solid; background:var(--accent-weak)}
+  .drop .ic{color:var(--accent); line-height:0; display:inline-block}
+  .drop .ic svg{width:44px; height:44px}
+
+  .folderbtn{
+    position:fixed; top:16px; right:16px; width:40px; height:40px;
+    display:inline-flex; align-items:center; justify-content:center;
+    border:1px solid var(--line); background:var(--panel); color:var(--muted);
+    border-radius:var(--radius); cursor:pointer; padding:0;
+  }
+  .folderbtn:hover{background:var(--hover); color:var(--ink)}
+  .folderbtn svg{width:19px; height:19px}
+  .folderbtn .dot{position:absolute; top:-3px; right:-3px; width:11px; height:11px;
+    border-radius:50%; background:var(--muted); border:2px solid var(--bg)}
+  .folderbtn.connected{color:var(--accent); border-color:var(--accent)}
+  .folderbtn.connected .dot{background:var(--ok)}
+
+  ul#queue{list-style:none; margin:22px 0 0; padding:0; display:grid; gap:7px}
+  .qitem{display:flex; align-items:center; gap:11px; background:var(--panel);
+    border:1px solid var(--line); border-radius:4px; padding:10px 14px; font-size:14px}
+  .qname{flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .qitem.err{border-color:var(--qerr)}
+  .spinner{width:15px;height:15px;border-radius:50%;flex-shrink:0;
+    border:2px solid var(--line); border-top-color:var(--accent); animation:spin .7s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .stdot{width:9px;height:9px;border-radius:50%;flex-shrink:0;background:var(--muted)}
+  .stdot.ok{background:var(--ok)}
+  .stdot.err{background:var(--danger)}
+
+  .toast{position:fixed; left:50%; bottom:24px; transform:translate(-50%,16px);
+    background:var(--ink); color:var(--bg); padding:11px 16px; border-radius:4px; font-size:13px;
+    opacity:0; transition:opacity .2s,transform .2s; max-width:90vw; z-index:50}
+  .toast.show{opacity:1; transform:translate(-50%,0)}
+</style>
+</head>
+<body>
+  <button class="folderbtn" id="fbBtn" type="button" aria-label="Elegir carpeta" title="Elegir carpeta" hidden>
+    <span class="dot"></span>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+  </button>
+
+<main>
+  <div class="drop" id="drop" tabindex="0" role="button" aria-label="Subir archivos">
+    <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4"/><path d="M7 9l5-5 5 5"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></div>
+  </div>
+  <input type="file" id="fileInput" multiple hidden>
+
+  <ul id="queue"></ul>
+</main>
+
+<script>
+(function(){
+  "use strict";
+  var FOLDER_NAME='prueba v2';
+  var drop=document.getElementById('drop');
+  var fileInput=document.getElementById('fileInput');
+  var queueEl=document.getElementById('queue');
+  var fbBtn=document.getElementById('fbBtn');
+
+  var dbp=null;
+  var dirHandle=null;     // carpeta 'prueba v2' con permiso de escritura
+  var storedHandle=null;  // handle guardado, puede requerir permiso
+  var FSA = (typeof window!=='undefined') && ('showDirectoryPicker' in window);
+
+  function openDB(){
+    if(dbp) return dbp;
+    dbp=new Promise(function(resolve,reject){
+      if(!window.indexedDB){ reject(new Error('Sin almacenamiento local.')); return; }
+      var req=indexedDB.open('subir-archivos',2);
+      req.onupgradeneeded=function(){
+        var d=req.result;
+        if(!d.objectStoreNames.contains('files')){ d.createObjectStore('files',{keyPath:'id'}); }
+        if(!d.objectStoreNames.contains('settings')){ d.createObjectStore('settings',{keyPath:'key'}); }
+      };
+      req.onsuccess=function(){ resolve(req.result); };
+      req.onerror=function(){ reject(req.error||new Error('No se pudo abrir el almacén.')); };
+    });
+    return dbp;
+  }
+  function sstore(mode){ return openDB().then(function(d){ return d.transaction('settings',mode).objectStore('settings'); }); }
+  function reqP(r){ return new Promise(function(res,rej){ r.onsuccess=function(){res(r.result);}; r.onerror=function(){rej(r.error);}; }); }
+  function setSetting(k,v){ return sstore('readwrite').then(function(s){ return reqP(s.put({key:k,value:v})); }); }
+  function getSetting(k){ return sstore('readonly').then(function(s){ return reqP(s.get(k)); }).then(function(r){ return r?r.value:null; }); }
+
+  function msgOf(e){ return (e&&e.message)? e.message : String(e); }
+  function toast(m){
+    var t=document.createElement('div'); t.className='toast'; t.textContent=m;
+    document.body.appendChild(t);
+    requestAnimationFrame(function(){ t.classList.add('show'); });
+    setTimeout(function(){ t.classList.remove('show'); setTimeout(function(){ t.remove(); },300); },4200);
+  }
+
+  function verifyPermission(handle, request){
+    var opts={mode:'readwrite'};
+    return Promise.resolve(handle.queryPermission(opts)).then(function(p){
+      if(p==='granted') return true;
+      if(!request) return false;
+      return Promise.resolve(handle.requestPermission(opts)).then(function(p2){ return p2==='granted'; });
+    });
+  }
+  function updateFolderBtn(){
+    if(!FSA){ fbBtn.hidden=true; return; }
+    fbBtn.hidden=false;
+    if(dirHandle){ fbBtn.classList.add('connected'); fbBtn.title='Guardando en "'+FOLDER_NAME+'" — cambiar carpeta'; }
+    else if(storedHandle){ fbBtn.classList.remove('connected'); fbBtn.title='Reconectar carpeta "'+FOLDER_NAME+'"'; }
+    else { fbBtn.classList.remove('connected'); fbBtn.title='Elegir carpeta para "'+FOLDER_NAME+'"'; }
+  }
+  function pickFolder(){
+    return Promise.resolve(window.showDirectoryPicker({mode:'readwrite'})).then(function(picked){
+      // Si ya eligen la propia carpeta "prueba v2", úsala tal cual;
+      // si eligen la carpeta contenedora (p. ej. "archivos"), crea/usa "prueba v2" dentro.
+      if(picked && picked.name===FOLDER_NAME) return picked;
+      return picked.getDirectoryHandle(FOLDER_NAME,{create:true});
+    });
+  }
+  function connectFolder(){
+    if(!FSA){ toast('Tu navegador no permite guardar en carpeta. Usa Chrome o Edge.'); return Promise.resolve(false); }
+    var chain;
+    if(storedHandle){
+      chain=verifyPermission(storedHandle,true).then(function(ok){ return ok? storedHandle : pickFolder(); },
+                                                     function(){ return pickFolder(); });
+    } else { chain=pickFolder(); }
+    return chain.then(function(handle){
+      if(!handle) return false;
+      dirHandle=handle; storedHandle=handle;
+      return setSetting('dir',handle).then(function(){ updateFolderBtn(); return true; });
+    }).catch(function(e){
+      if(!(e && e.name==='AbortError')) toast('No se pudo conectar la carpeta: '+msgOf(e));
+      return false;
+    });
+  }
+  function uniqueName(dir, name){
+    var dot=name.lastIndexOf('.');
+    var base=(dot>0)? name.slice(0,dot) : name;
+    var ext=(dot>0)? name.slice(dot) : '';
+    var n=0;
+    function tryName(cand){
+      return dir.getFileHandle(cand,{create:false}).then(
+        function(){ n++; return tryName(base+' ('+n+')'+ext); },
+        function(){ return cand; }
+      );
+    }
+    return tryName(name);
+  }
+  function writeToDisk(name, blob){
+    return uniqueName(dirHandle,name).then(function(fname){
+      return dirHandle.getFileHandle(fname,{create:true}).then(function(fh){
+        return fh.createWritable().then(function(w){
+          return Promise.resolve(w.write(blob)).then(function(){ return w.close(); }).then(function(){ return fname; });
+        });
+      });
+    });
+  }
+
+  function addQueue(nameText){
+    var li=document.createElement('li'); li.className='qitem';
+    var nm=document.createElement('span'); nm.className='qname'; nm.textContent=nameText; nm.title=nameText;
+    var sp=document.createElement('span'); sp.className='spinner';
+    li.appendChild(nm); li.appendChild(sp);
+    queueEl.appendChild(li);
+    return {
+      done:function(t){ sp.className='stdot ok'; li.title=t||'Guardado'; li.classList.add('ok');
+        setTimeout(function(){ li.remove(); },1800); },
+      fail:function(m){ sp.className='stdot err'; li.title=m||'Error'; li.classList.add('err'); }
+    };
+  }
+
+  function saveFiles(files){
+    files.forEach(function(f){
+      var q=addQueue(f.name);
+      if(dirHandle){
+        writeToDisk(f.name,f)
+          .then(function(n){ q.done('Guardado en '+FOLDER_NAME+': '+n); })
+          .catch(function(e){ q.fail('No se pudo guardar: '+msgOf(e)); });
+      } else {
+        q.fail(FSA? 'Autoriza la carpeta (icono arriba a la derecha)' : 'Usa Chrome o Edge para guardar en carpeta');
+      }
+    });
+  }
+  // canConnect = true solo cuando venimos de un gesto que puede abrir el selector
+  // de carpeta (arrastrar y soltar). Desde el diálogo de archivos NO se puede.
+  function handleFiles(list, canConnect){
+    var files=Array.prototype.slice.call(list||[]);
+    if(!files.length) return;
+    if(dirHandle){ saveFiles(files); return; }
+    if(FSA && canConnect){
+      connectFolder().then(function(ok){
+        if(ok) saveFiles(files);
+        else toast('Carpeta no autorizada. No se guardó nada.');
+      });
+      return;
+    }
+    if(FSA){ toast('Primero haz clic en el recuadro para autorizar la carpeta "'+FOLDER_NAME+'".'); return; }
+    saveFiles(files); // sin soporte: marcará error pidiendo Chrome/Edge
+  }
+
+  // Interacción
+  fileInput.addEventListener('change', function(e){ handleFiles(e.target.files, false); fileInput.value=''; });
+  drop.addEventListener('click', function(){
+    // Si aún no hay carpeta, este clic abre el selector de carpeta (gesto válido).
+    if(FSA && !dirHandle){ connectFolder(); return; }
+    fileInput.click();
+  });
+  drop.addEventListener('keydown', function(e){
+    if(e.key==='Enter'||e.key===' '){ e.preventDefault(); fileInput.click(); }
+  });
+  ['dragenter','dragover'].forEach(function(ev){
+    drop.addEventListener(ev, function(e){ e.preventDefault(); drop.classList.add('drag'); });
+  });
+  drop.addEventListener('dragleave', function(e){
+    if(drop.contains(e.relatedTarget)) return; drop.classList.remove('drag');
+  });
+  drop.addEventListener('drop', function(e){
+    e.preventDefault(); drop.classList.remove('drag');
+    if(e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) handleFiles(e.dataTransfer.files, true);
+  });
+  fbBtn.addEventListener('click', function(){ connectFolder(); });
+
+  // Reconectar carpeta guardada
+  if(FSA){
+    getSetting('dir').then(function(h){
+      if(!h){ updateFolderBtn(); return; }
+      storedHandle=h;
+      return verifyPermission(h,false).then(function(ok){ if(ok){ dirHandle=h; } updateFolderBtn(); });
+    }).catch(function(){ updateFolderBtn(); });
+  } else { updateFolderBtn(); }
+})();
+</script>
+</body>
+</html>
